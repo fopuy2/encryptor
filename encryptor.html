@@ -1,0 +1,114 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Offline Local Text Encryptor (AES-256-GCM)</title>
+  <style>
+    body { font-family: system-ui, sans-serif; max-width: 680px; margin: 2rem auto; padding: 0 1rem; line-height: 1.5; }
+    textarea, input { width: 100%; box-sizing: border-box; margin: 0.4rem 0 1rem; padding: 0.6rem; font-family: monospace; }
+    button { padding: 0.6rem 1.2rem; margin-right: 0.5rem; cursor: pointer; }
+    #status { margin-top: 0.8rem; font-weight: 600; }
+  </style>
+</head>
+<body>
+  <h2>Local Browser Text Encryptor</h2>
+  <p>Runs 100% offline in your browser using built-in Web Crypto (PBKDF2 + AES-256-GCM).</p>
+
+  <label for="password">Password:</label>
+  <input id="password" type="password" placeholder="Enter a strong passphrase" />
+
+  <label for="input">Text (Plaintext to encrypt, or Base64 bundle to decrypt):</label>
+  <textarea id="input" rows="6" placeholder="Type your secret message or paste encrypted text..."></textarea>
+
+  <button onclick="handleEncrypt()">Encrypt</button>
+  <button onclick="handleDecrypt()">Decrypt</button>
+
+  <div id="status"></div>
+
+  <label for="output">Result:</label>
+  <textarea id="output" rows="6" readonly></textarea>
+
+  <script>
+    const ITERATIONS = 600000;
+    const enc = new TextEncoder();
+    const dec = new TextDecoder();
+
+    async function deriveKey(password, salt) {
+      const keyMaterial = await crypto.subtle.importKey(
+        "raw", enc.encode(password), "PBKDF2", false, ["deriveKey"]
+      );
+      return crypto.subtle.deriveKey(
+        { name: "PBKDF2", salt, iterations: ITERATIONS, hash: "SHA-256" },
+        keyMaterial,
+        { name: "AES-GCM", length: 256 },
+        false,
+        ["encrypt", "decrypt"]
+      );
+    }
+
+    function toBase64(bytes) {
+      let binary = "";
+      for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i]);
+      return btoa(binary);
+    }
+
+    function fromBase64(b64) {
+      const binary = atob(b64.trim());
+      const bytes = new Uint8Array(binary.length);
+      for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+      return bytes;
+    }
+
+    async function handleEncrypt() {
+      const status = document.getElementById("status");
+      try {
+        const password = document.getElementById("password").value;
+        const plaintext = document.getElementById("input").value;
+        if (!password || !plaintext) throw new Error("Enter both a password and text.");
+
+        const salt = crypto.getRandomValues(new Uint8Array(16));
+        const iv = crypto.getRandomValues(new Uint8Array(12));
+        const key = await deriveKey(password, salt);
+        const cipherBuffer = await crypto.subtle.encrypt(
+          { name: "AES-GCM", iv }, key, enc.encode(plaintext)
+        );
+
+        // Bundle: [16-byte salt][12-byte iv][ciphertext + auth tag]
+        const cipherBytes = new Uint8Array(cipherBuffer);
+        const packed = new Uint8Array(salt.length + iv.length + cipherBytes.length);
+        packed.set(salt, 0);
+        packed.set(iv, 16);
+        packed.set(cipherBytes, 28);
+
+        document.getElementById("output").value = toBase64(packed);
+        status.textContent = "Encrypted locally.";
+      } catch (err) {
+        status.textContent = "Error: " + err.message;
+      }
+    }
+
+    async function handleDecrypt() {
+      const status = document.getElementById("status");
+      try {
+        const password = document.getElementById("password").value;
+        const packed = fromBase64(document.getElementById("input").value);
+        if (!password || packed.length < 29) throw new Error("Invalid input or missing password.");
+
+        const salt = packed.slice(0, 16);
+        const iv = packed.slice(16, 28);
+        const ciphertext = packed.slice(28);
+
+        const key = await deriveKey(password, salt);
+        const plainBuffer = await crypto.subtle.decrypt(
+          { name: "AES-GCM", iv }, key, ciphertext
+        );
+
+        document.getElementById("output").value = dec.decode(plainBuffer);
+        status.textContent = "Decrypted locally.";
+      } catch (err) {
+        status.textContent = "Decryption failed (wrong password or corrupted text).";
+      }
+    }
+  </script>
+</body>
+</html>
